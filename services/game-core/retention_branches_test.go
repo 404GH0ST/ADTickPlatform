@@ -103,6 +103,36 @@ func TestRetentionCheckBranches(t *testing.T) {
 	}
 }
 
+func TestRetentionRunnerFailureIsUnavailable(t *testing.T) {
+	ctx := context.Background()
+	server, store := tickedServer(t, testCheckerClient{})
+	targets, err := store.ListCheckerTargets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := targets[0]
+	flag, err := store.LatestIssuedFlag(ctx, target.TeamID, target.ChallengeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := server.recordFlagRetention(ctx, target, flag, apigateway.CheckerPhaseResult{
+		Status: "failed", ExitCode: -1, Message: apigateway.CheckerTimeoutFailure,
+	}, nil)
+	if err != nil || !applied {
+		t.Fatalf("record runner failure: applied=%v, err=%v", applied, err)
+	}
+	page, err := store.ListCheckerRuns(ctx, apigateway.GameCheckerRunQuery{Phase: "get"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range page.Items {
+		if run.TeamID == target.TeamID && run.ChallengeID == target.ChallengeID && run.Message == retentionCheckerUnavailable {
+			return
+		}
+	}
+	t.Fatal("runner timeout was not recorded as unavailable")
+}
+
 type targetsFailAfterStatus struct{ gameStore }
 
 func (targetsFailAfterStatus) ListCheckerTargets(context.Context) ([]checkerTarget, error) {

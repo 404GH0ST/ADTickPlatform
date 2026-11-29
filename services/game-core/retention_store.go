@@ -87,7 +87,7 @@ func (s *memoryGameStore) ScheduleRetentionCheck(_ context.Context, flag string,
 	return nil
 }
 func (s *postgresGameStore) ScheduleRetentionCheck(ctx context.Context, flag string, next time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE issued_flags SET retention_check_at=$2 WHERE flag=$1`, flag, next.UTC())
+	_, err := s.db.ExecContext(ctx, `UPDATE issued_flags SET retention_check_at=$2 WHERE flag=$1`, flag, nullableCheckTime(next))
 	return err
 }
 

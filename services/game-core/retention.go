@@ -19,6 +19,7 @@ const (
 	missingStoredFlagMessage    = "confirmed missing stored flag; tick SLA forfeited and severe defense penalty"
 	retentionCheckerUnavailable = "flag retention checker execution unavailable"
 	retentionVerificationFailed = "stored flag failed retention verification"
+	backgroundRetentionWorkers  = 2
 )
 
 func (s *gameCoreServer) lockRetentionTarget(t checkerTarget) func() {
@@ -76,7 +77,7 @@ func (s *gameCoreServer) recordFlagRetention(ctx context.Context, target checker
 	run := checkerRunRecord{TickID: flag.IssuedTick, TeamID: target.TeamID, TeamName: target.TeamName, ChallengeID: target.ChallengeID, ChallengeName: target.ChallengeName,
 		CheckerImage: target.CheckerImage, Phase: "get", Target: target.Target, CheckedAt: checkedAt.UTC(), Status: normalizedCheckerRunStatus(result.Status), ExitCode: result.ExitCode}
 	confirmed := execErr == nil && run.Status == "failed" && result.ExitCode == flagMissingExitCode
-	if execErr != nil {
+	if execErr != nil || (run.Status != "success" && run.ExitCode < 0) {
 		run.Status = "failed"
 		run.ExitCode = -1
 		run.Message = retentionCheckerUnavailable
@@ -94,10 +95,13 @@ func (s *gameCoreServer) recordFlagRetention(ctx context.Context, target checker
 	if err != nil {
 		return false, err
 	}
-	if applied {
-		s.scheduleScoreboardRecompute()
+	if !applied {
+		return false, nil
 	}
-	return applied, s.store.ScheduleRetentionCheck(ctx, flag.Flag, s.nextRetentionCheck())
+	s.scheduleScoreboardRecompute()
+	// Each flag gets one scheduled background attempt. Rotation and the final
+	// sweep can still verify it, including after an inconclusive result.
+	return true, s.store.ScheduleRetentionCheck(ctx, flag.Flag, time.Time{})
 }
 
 // force is used before match completion. A pre-rotation check is also performed
@@ -140,6 +144,9 @@ func (s *gameCoreServer) sweepRetainedFlags(ctx, execCtx context.Context, force 
 	if parallel < 1 {
 		parallel = 1
 	}
+	if !force {
+		parallel = min(parallel, backgroundRetentionWorkers)
+	}
 	jobs := make(chan checkerTarget)
 	var wg sync.WaitGroup
 	var firstErr error
@@ -155,7 +162,7 @@ func (s *gameCoreServer) sweepRetainedFlags(ctx, execCtx context.Context, force 
 				flag, err := s.store.LatestIssuedFlag(ctx, target.TeamID, target.ChallengeID)
 				if errors.Is(err, sql.ErrNoRows) {
 					err = nil
-				} else if err == nil && flag.IssuedTick == status.CurrentTick.ID && flag.CheckerToken != "" && flag.CheckerToken == target.CheckerToken && (force || !flag.NextCheckAt.After(s.now())) {
+				} else if err == nil && execCtx.Err() == nil && flag.IssuedTick == status.CurrentTick.ID && flag.CheckerToken != "" && flag.CheckerToken == target.CheckerToken && (force || (!flag.NextCheckAt.IsZero() && !flag.NextCheckAt.After(s.now()))) {
 					err = s.checkFlagRetention(ctx, execCtx, target, flag)
 				}
 				unlock()
@@ -187,6 +194,34 @@ dispatch:
 	return sweep, firstErr
 }
 
+func (s *gameCoreServer) cancelBackgroundRetention() {
+	s.backgroundRetentionMu.Lock()
+	defer s.backgroundRetentionMu.Unlock()
+	if s.backgroundRetentionStop != nil {
+		s.backgroundRetentionStop()
+	}
+}
+
+func (s *gameCoreServer) verifyBackgroundRetention(ctx context.Context) error {
+	s.backgroundRetentionMu.Lock()
+	if !s.tickMu.TryLock() {
+		s.backgroundRetentionMu.Unlock()
+		return nil
+	}
+	s.tickMu.Unlock()
+	execCtx, cancel := context.WithCancel(ctx)
+	s.backgroundRetentionStop = cancel
+	s.backgroundRetentionMu.Unlock()
+	defer func() {
+		cancel()
+		s.backgroundRetentionMu.Lock()
+		s.backgroundRetentionStop = nil
+		s.backgroundRetentionMu.Unlock()
+	}()
+	_, err := s.sweepRetainedFlags(ctx, execCtx, false)
+	return err
+}
+
 func (s *gameCoreServer) startRetentionMonitor() func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -209,7 +244,7 @@ func (s *gameCoreServer) startRetentionMonitor() func() {
 			if err != nil || match.State != "running" {
 				continue
 			}
-			if err = s.verifyRetainedFlags(ctx, false); err != nil && ctx.Err() == nil {
+			if err = s.verifyBackgroundRetention(ctx); err != nil && ctx.Err() == nil {
 				log.Printf("flag retention verification: %v", err)
 			}
 		}
@@ -231,6 +266,7 @@ func (s *gameCoreServer) matchStopTimeout() time.Duration {
 func (s *gameCoreServer) stopMatchWithRetention(ctx context.Context, now time.Time) (apigateway.GameMatchStatus, error) {
 	s.tickMu.Lock()
 	defer s.tickMu.Unlock()
+	s.cancelBackgroundRetention()
 	match, err := s.store.MatchStatus(ctx)
 	if err != nil {
 		return apigateway.GameMatchStatus{}, err

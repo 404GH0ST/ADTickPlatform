@@ -36,6 +36,8 @@ type gameCoreServer struct {
 	// retentionMonitorInterval spaces background retention sweeps; zero means 5s.
 	retentionMonitorInterval time.Duration
 	retentionLocks           sync.Map
+	backgroundRetentionMu    sync.Mutex
+	backgroundRetentionStop  context.CancelFunc
 	scheduler                gameScheduler
 	checkerPhases            []string
 	checkerTimeout           int
@@ -949,6 +951,7 @@ func (s *gameCoreServer) advanceTick(ctx context.Context) (apigateway.GameTickSt
 		return apigateway.GameTickStatus{}, errTickInProgress
 	}
 	defer s.tickMu.Unlock()
+	s.cancelBackgroundRetention()
 	if pending := s.unfinalizedTick; pending != nil {
 		if _, err := s.store.CompleteTick(context.WithoutCancel(ctx), *pending); err != nil {
 			return apigateway.GameTickStatus{}, fmt.Errorf("tick %d is still unfinalized: %w", pending.ID, err)

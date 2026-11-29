@@ -152,6 +152,37 @@ func TestRetentionChecksOldFlagBeforeRotationEvenWhenNotDue(t *testing.T) {
 		t.Fatalf("old tick not forfeited independently of new tick: %+v", score)
 	}
 }
+
+func TestBackgroundRetentionDoesNotRecheckAnIssuedFlag(t *testing.T) {
+	s, store, checker, now := setupRetentionTest(t)
+	ctx := context.Background()
+	if _, err := s.advanceTick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	flag, err := store.LatestIssuedFlag(ctx, 101, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*now = flag.NextCheckAt.Add(time.Second)
+	original := len(checker.requests)
+	if err := s.verifyBackgroundRetention(ctx); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(10 * time.Minute)
+	if err := s.verifyBackgroundRetention(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(checker.requests) - original; got != 1 {
+		t.Fatalf("background checks for one flag = %d, want 1", got)
+	}
+	if _, err := s.advanceTick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if request := checker.requests[original+1]; request.Phase != "get" || request.Flag != flag.Flag {
+		t.Fatal("rotation must still verify the old flag after its background check")
+	}
+}
+
 func TestRetentionTransportFailurePreservesScore(t *testing.T) {
 	s, store, checker, _ := setupRetentionTest(t)
 	ctx := context.Background()

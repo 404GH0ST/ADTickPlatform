@@ -434,8 +434,9 @@ These are game-design choices rather than architecture blockers:
 
 A successful `put` creates an obligation to retain that exact flag until its next
 platform-controlled replacement. Game-core saves the retrieval metadata and checks
-it again at randomized times during the tick, before the next `put`, and before
-match completion. The monitor polls every five seconds; checks are scheduled with
+it once at a randomized time during the tick, before the next `put`, and before
+match completion. The background monitor polls every five seconds between ticks and
+runs at most two checks concurrently; checks are scheduled with
 secret randomness between one eighth and one third of the configured tick interval
 (or 30–90 seconds when an interval is unavailable). Pre-rotation verification runs
 regardless of the next scheduled time. Late failures are attributed to the tick
