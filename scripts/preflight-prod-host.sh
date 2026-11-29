@@ -63,13 +63,41 @@ wireguard_endpoint_with_port() {
   return 1
 }
 
-assert_port_free() {
+assert_port_available() {
   local port="$1"
   local label="$2"
-  if ss -ltnH "( sport = :${port} )" | grep -q .; then
-    echo "${label} port ${port} is already in use" >&2
-    exit 1
+  local service="$3"
+  local expected_address="$4"
+  local published_container_port="${5:-}"
+  local listeners container_id pid state recv send address remote process
+  listeners="$(run_as_root_noninteractive ss -ltnHp "( sport = :${port} )")"
+  if [[ -z "${listeners}" ]]; then
+    return 0
   fi
+
+  container_id="$(docker ps -q \
+    --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-ad-platform-prod}" \
+    --filter "label=com.docker.compose.service=${service}")"
+  if [[ "${container_id}" =~ ^[0-9a-f]+$ && "${listeners}" != *$'\n'* ]]; then
+    pid="$(docker inspect --format '{{.State.Pid}}' "${container_id}")"
+    while read -r state recv send address remote process; do
+      if [[ "${address}" != "${expected_address}:${port}" ]]; then
+        break
+      fi
+      if [[ -n "${published_container_port}" ]]; then
+        if [[ "${process}" != *'"docker-proxy"'* ]] ||
+          ! docker port "${container_id}" "${published_container_port}/tcp" | grep -Fxq "${address}"; then
+          break
+        fi
+      elif [[ ! "${process}" =~ (^|,)pid=${pid}(,|\)) ]]; then
+        break
+      fi
+      return 0
+    done <<< "${listeners}"
+  fi
+
+  echo "${label} port ${port} is already in use by an unexpected listener" >&2
+  exit 1
 }
 
 check_host_interface() {
@@ -193,10 +221,10 @@ if [[ "${GAME_CORE_CHECKER_SOURCE_MODE:-player}" == "player" ]]; then
   fi
 fi
 
-assert_port_free "${POSTGRES_LOOPBACK_PORT}" "postgres loopback"
-assert_port_free "${CHECKER_RUNNER_LOOPBACK_PORT}" "checker-runner loopback"
-assert_port_free "${CONTROLLER_HOST_PORT}" "controller-service host"
-assert_port_free "${WIREGUARD_HOST_PORT}" "wireguard-gateway host"
+assert_port_available "${POSTGRES_LOOPBACK_PORT}" "postgres loopback" postgres 127.0.0.1 5432
+assert_port_available "${CHECKER_RUNNER_LOOPBACK_PORT}" "checker-runner loopback" checker-runner 127.0.0.1 8083
+assert_port_available "${CONTROLLER_HOST_PORT}" "controller-service host" controller-service "${HOST_CONTROL_BIND_ADDRESS}"
+assert_port_available "${WIREGUARD_HOST_PORT}" "wireguard-gateway host" wireguard-gateway "${HOST_CONTROL_BIND_ADDRESS}"
 
 echo "host enforcement preflight passed:"
 echo "  interface: ${WIREGUARD_INTERFACE}"
