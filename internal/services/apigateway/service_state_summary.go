@@ -28,9 +28,15 @@ func SummarizeCheckerRunsForTick(runs []GameCheckerRun, tickID int) GameServiceS
 	putOK := phases["put"].success
 	getOK := phases["get"].success
 	checkOK := phases["check"].success
+	failurePhase := dominantFailurePhase(phases)
+	failureMessage := phaseMessage(phases[failurePhase], "")
 
 	summary := GameServiceStateSummary{TickID: tickID}
 	switch {
+	case failureMessage == CheckerTickDeadlineFailure || failureMessage == CheckerRunnerUnavailable:
+		summary.Status = "unknown"
+		summary.Phase = failurePhase
+		summary.Message = failureMessage
 	case noCheckerPhaseRan(phases):
 		// Every recorded phase was skipped without one succeeding or failing,
 		// e.g. the tick was interrupted by a match pause before the checker

@@ -1521,6 +1521,7 @@ func (s *gameCoreServer) recordCheckerPhases(
 	// interval mid-tick. That is not a service failure: every phase is recorded
 	// as skipped, which the service-state summary reports as unknown, not down.
 	interrupted := execErr != nil && errors.Is(execCtx.Err(), context.Canceled)
+	tickDeadlineElapsed := errors.Is(execCtx.Err(), context.DeadlineExceeded)
 	halted := false
 	for _, phase := range phases {
 		runTime := s.now().UTC()
@@ -1542,6 +1543,10 @@ func (s *gameCoreServer) recordCheckerPhases(
 		case halted:
 			run.Status = "skipped"
 			run.Message = "phase skipped after previous checker failure"
+		case tickDeadlineElapsed && (!ok || (result.Status == "failed" && result.ExitCode < 0)):
+			run.Status = "failed"
+			run.Message = apigateway.CheckerTickDeadlineFailure
+			halted = true
 		case !ok && interrupted:
 			run.Status = "skipped"
 			run.Message = "checker interrupted: tick cancelled before this target finished"

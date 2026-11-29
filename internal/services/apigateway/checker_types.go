@@ -6,6 +6,8 @@ const (
 	CheckerOutputLimitFailure  = "checker command output exceeded limit."
 	CheckerTimeoutFailure      = "checker command timed out"
 	CheckerCanceledFailure     = "checker command canceled"
+	CheckerTickDeadlineFailure = "checker could not finish before the platform tick deadline"
+	CheckerRunnerUnavailable   = "checker execution unavailable"
 	CheckerBatchFramingFailure = "checker batch output framing failed."
 	CheckerCapabilityFailure   = "checker validate output did not advertise canonical service-state support."
 )

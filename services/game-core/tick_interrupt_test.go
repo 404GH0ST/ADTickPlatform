@@ -83,6 +83,31 @@ func TestInterruptedTickDoesNotMarkServiceDown(t *testing.T) {
 	}
 }
 
+func TestTickDeadlineDoesNotMarkFunctionalityFaulty(t *testing.T) {
+	server, store, _, _ := setupRetentionTest(t)
+	ctx := context.Background()
+	tick, err := store.StartNextTick(ctx, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	execCtx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	target := store.targets[0]
+	batch := apigateway.CheckerBatchExecutionResult{Phases: []apigateway.CheckerPhaseResult{
+		{Phase: "put", Status: "success"},
+		{Phase: "get", Status: "success"},
+		{Phase: "check", Status: "failed", ExitCode: -1, Message: apigateway.CheckerTimeoutFailure},
+	}}
+	result, err := server.recordCheckerPhases(ctx, execCtx, tick.ID, target, "flag", []string{"put", "get", "check"}, batch, nil)
+	if err != nil || result.failed != 1 {
+		t.Fatalf("deadline should produce one failed execution: %+v, %v", result, err)
+	}
+	state := store.serviceStates[checkerRunKeyFromIDs(tick.ID, target.TeamID, target.ChallengeID)]
+	if state.Status != "unknown" || state.Message != apigateway.CheckerTickDeadlineFailure {
+		t.Fatalf("deadline produced service state %+v", state)
+	}
+}
+
 // A manual tick advance must not be interrupted when the HTTP caller goes
 // away; the tick timeout, not the caller's deadline, bounds the checkers.
 func TestManualTickAdvanceSurvivesCallerDisconnect(t *testing.T) {

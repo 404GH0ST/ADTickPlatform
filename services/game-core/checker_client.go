@@ -174,7 +174,7 @@ func (c *httpCheckerClient) ExecuteBatch(ctx context.Context, request apigateway
 	return apigateway.CheckerBatchExecutionResult{}, fmt.Errorf("checker-runner request failed with status %d", resp.StatusCode)
 }
 
-const checkerExecutionUnavailable = "checker execution unavailable"
+const checkerExecutionUnavailable = apigateway.CheckerRunnerUnavailable
 
 func checkerExecutionErrorMessage(err error) string {
 	switch {
