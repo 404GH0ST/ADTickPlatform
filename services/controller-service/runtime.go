@@ -154,6 +154,7 @@ type dockerCLIExecutor struct {
 	captureLocks sync.Map
 	// captureSweepInterval spaces guard re-verification sweeps; zero means 2s.
 	captureSweepInterval time.Duration
+	captureSweepNext     string // Next name to visit after a sweep exhausts its deadline.
 	captureSeen          map[string]captureStamp
 }
 

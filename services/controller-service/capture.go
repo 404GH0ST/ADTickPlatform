@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -413,6 +414,12 @@ func (e *dockerCLIExecutor) sweepCapture(ctx context.Context) error {
 	if len(names) == 0 {
 		return nil
 	}
+	// Docker's listing order changes as instances are redeployed. Resume in a
+	// stable order so a slow recovery cannot repeatedly block the same peers.
+	slices.Sort(names)
+	if start, _ := slices.BinarySearch(names, e.captureSweepNext); start < len(names) && start > 0 {
+		names = slices.Concat(names[start:], names[:start])
+	}
 	// Inspect the whole fleet in one docker call. A container removed between
 	// the listing and the inspect fails the batch; fall back to per-container
 	// inspects so the rest of the sweep still runs.
@@ -424,10 +431,12 @@ func (e *dockerCLIExecutor) sweepCapture(ctx context.Context) error {
 	for _, info := range infos {
 		byName[strings.TrimPrefix(info.Name, "/")] = info
 	}
-	for _, name := range names {
+	var recoveryErr error
+	for i, name := range names {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return errors.Join(recoveryErr, ctx.Err())
 		}
+		e.captureSweepNext = names[(i+1)%len(names)]
 		info, ok := byName[name]
 		if !ok {
 			continue
@@ -440,19 +449,21 @@ func (e *dockerCLIExecutor) sweepCapture(ctx context.Context) error {
 		err := e.reconcileCaptureInstance(ctx, name, info)
 		lock.Unlock()
 		if err != nil {
-			return err
+			recoveryErr = errors.Join(recoveryErr, err)
 		}
 	}
-	return nil
+	return recoveryErr
 }
 
 // sweepCaptureIndividually inspects and reconciles each container on its own, as
 // a fallback when a batch inspect fails.
 func (e *dockerCLIExecutor) sweepCaptureIndividually(ctx context.Context, names []string) error {
-	for _, name := range names {
+	var recoveryErr error
+	for i, name := range names {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return errors.Join(recoveryErr, ctx.Err())
 		}
+		e.captureSweepNext = names[(i+1)%len(names)]
 		lock := e.captureInstanceLock(name)
 		if !lock.TryLock() {
 			continue
@@ -461,15 +472,16 @@ func (e *dockerCLIExecutor) sweepCaptureIndividually(ctx context.Context, names 
 		if err != nil {
 			e.stopCapturedService(name)
 			lock.Unlock()
-			return fmt.Errorf("capture guard recovery for %s: %w", name, err)
+			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("capture guard recovery for %s: %w", name, err))
+			continue
 		}
 		err = e.reconcileCaptureInstance(ctx, name, info)
 		lock.Unlock()
 		if err != nil {
-			return err
+			recoveryErr = errors.Join(recoveryErr, err)
 		}
 	}
-	return nil
+	return recoveryErr
 }
 
 // reconcileCaptureInstance re-verifies one guarded container from an inspected

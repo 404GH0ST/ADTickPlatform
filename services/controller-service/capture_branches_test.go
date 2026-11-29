@@ -512,6 +512,28 @@ func TestSweepCaptureBatchesInspects(t *testing.T) {
 	}
 }
 
+func TestSweepCaptureContinuesAfterAnInstanceFails(t *testing.T) {
+	first := guardedInspect()
+	second := guardedInspect()
+	second.ID, second.Name = "cid-2", "/svc-102-1"
+	for _, batchStatus := range []int{0, 1} {
+		e, dockerCalls, _ := captureWorld{dockerRules: []cliRule{
+			on("ps -a --filter *", reply("svc-102-1\nsvc-101-1\n", 0)),
+			on("inspect svc-101-1 svc-102-1", reply(inspectJSON(t, first, second), batchStatus)),
+			on(inspectSvc, reply("", 1)),
+			on("inspect svc-102-1", reply(inspectJSON(t, second), 0)),
+			on("exec svc-102-1 * status", reply("", 1)),
+		}}.executor(t)
+		if err := e.sweepCapture(context.Background()); err == nil {
+			t.Fatal("the failed instance must still be reported")
+		}
+		if callsMatching(dockerCalls(), "stop --time 1 svc-101-1") != 1 ||
+			callsMatching(dockerCalls(), "inspect svc-102-1") == 0 {
+			t.Fatalf("batch status %d: expected the first instance to stop and the second to be visited: %v", batchStatus, dockerCalls())
+		}
+	}
+}
+
 // TestSweepCaptureRestartsStoppedContainer proves the sweep recovers a guarded
 // container it had previously stopped: it lists stopped containers (ps -a) and
 // reconciles one even when its last verification is still fresh.
