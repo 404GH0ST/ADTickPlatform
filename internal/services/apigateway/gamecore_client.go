@@ -133,10 +133,8 @@ type httpGameCoreClient struct {
 	baseURL string
 	token   string
 	client  *http.Client
-	// longClient serves the calls that run a whole tick: match stop (waits for
-	// a running tick, then the final retention sweep) and manual tick advance
-	// (can use its full GAME_CORE_TICK_TIMEOUT budget, the same as this
-	// client's default 3m timeout). Game-core finishes both if abandoned.
+	// longClient serves manual tick advance and match start/stop, which can
+	// run a complete tick, warmup, or retention sweep before responding.
 	longClient *http.Client
 }
 
@@ -192,7 +190,7 @@ func (c *httpGameCoreClient) MatchStatus(ctx context.Context) (GameMatchStatus, 
 }
 
 func (c *httpGameCoreClient) StartMatch(ctx context.Context) (GameMatchStatus, error) {
-	return requestGameCoreJSON[GameMatchStatus](ctx, c, http.MethodPost, "/internal/v1/game/match/start")
+	return requestGameCoreJSON[GameMatchStatus](ctx, c.withLongClient(), http.MethodPost, "/internal/v1/game/match/start")
 }
 
 func (c *httpGameCoreClient) PauseMatch(ctx context.Context) (GameMatchStatus, error) {
