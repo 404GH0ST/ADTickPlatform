@@ -4,6 +4,8 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    # Room for every service pool; raise with GAME_CORE_DB_MAX_OPEN_CONNS.
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-100}"]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-adplatform}
       POSTGRES_USER: ${POSTGRES_USER:-adplatform}
