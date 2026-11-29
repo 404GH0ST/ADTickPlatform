@@ -43,6 +43,7 @@ type dockerCheckerExecutor struct {
 	networkLayout string
 	security      checkerDockerSecurity
 	timeout       time.Duration
+	runSlots      chan struct{}
 
 	checkerNetworkMu sync.Mutex
 }
@@ -226,6 +227,10 @@ func newCheckerExecutor() checkerExecutor {
 		if network == "" {
 			network = strings.TrimSpace(config.String("CONTROLLER_DOCKER_NETWORK", "adplatform_game"))
 		}
+		var runSlots chan struct{}
+		if limit := config.Int("CHECKER_RUNNER_MAX_CONCURRENT_RUNS", 0); limit > 0 {
+			runSlots = make(chan struct{}, limit)
+		}
 		return &dockerCheckerExecutor{
 			binary:        strings.TrimSpace(config.String("CHECKER_RUNNER_DOCKER_BIN", "docker")),
 			network:       network,
@@ -238,10 +243,32 @@ func newCheckerExecutor() checkerExecutor {
 				memory:      checkerStringConfig("CHECKER_RUNNER_MEMORY", "256m"),
 				cpus:        checkerStringConfig("CHECKER_RUNNER_CPUS", "0.5"),
 			},
-			timeout: config.Duration("CHECKER_RUNNER_TIMEOUT", 15*time.Second),
+			timeout:  config.Duration("CHECKER_RUNNER_TIMEOUT", 15*time.Second),
+			runSlots: runSlots,
 		}
 	default:
 		return dryRunCheckerExecutor{}
+	}
+}
+
+// Count retries and cleanup in the same slot as the checker container.
+func (e *dockerCheckerExecutor) acquireRunSlot(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if e.runSlots == nil {
+		return func() {}, nil
+	}
+	select {
+	case e.runSlots <- struct{}{}:
+		release := func() { <-e.runSlots }
+		if err := ctx.Err(); err != nil {
+			release()
+			return nil, err
+		}
+		return release, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
@@ -300,6 +327,12 @@ func (dryRunCheckerExecutor) ExecuteCheckerBatch(_ context.Context, request apig
 }
 
 func (e *dockerCheckerExecutor) ValidateChecker(ctx context.Context, request apigateway.CheckerValidationRequest) (apigateway.CheckerValidationResult, error) {
+	release, err := e.acquireRunSlot(ctx)
+	if err != nil {
+		return apigateway.CheckerValidationResult{}, err
+	}
+	defer release()
+
 	runCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 
@@ -336,6 +369,12 @@ func (e *dockerCheckerExecutor) ValidateChecker(ctx context.Context, request api
 }
 
 func (e *dockerCheckerExecutor) ExecuteChecker(ctx context.Context, request apigateway.CheckerExecutionRequest) (apigateway.CheckerExecutionResult, error) {
+	release, err := e.acquireRunSlot(ctx)
+	if err != nil {
+		return apigateway.CheckerExecutionResult{}, err
+	}
+	defer release()
+
 	timeout := e.timeout
 	if request.TimeoutSeconds > 0 {
 		timeout = time.Duration(request.TimeoutSeconds) * time.Second
@@ -388,6 +427,11 @@ func (e *dockerCheckerExecutor) ExecuteCheckerBatch(ctx context.Context, request
 		ChallengeID: request.ChallengeID,
 		TeamID:      request.TeamID,
 	}
+	release, err := e.acquireRunSlot(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer release()
 
 	perPhase := e.timeout
 	if request.TimeoutSeconds > 0 {

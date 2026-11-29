@@ -19,6 +19,36 @@ import (
 	"adplatform/internal/services/apigateway"
 )
 
+func TestCheckerRunAdmissionHonorsCancellation(t *testing.T) {
+	executor := &dockerCheckerExecutor{
+		binary:   fakeDocker(t, "printf 'unexpected Docker launch' >&2; exit 1\n"),
+		runSlots: make(chan struct{}, 1),
+	}
+	release, err := executor.acquireRunSlot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err = executor.ExecuteCheckerBatch(ctx, apigateway.CheckerBatchExecutionRequest{
+		Target: "10.80.1.10:8080",
+		Phases: []string{"check"},
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued checker returned %v, want deadline exceeded", err)
+	}
+	release()
+
+	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	release, err = executor.acquireRunSlot(ctx)
+	if err != nil {
+		t.Fatalf("checker slot not reusable: %v", err)
+	}
+	release()
+}
+
 func TestCommandFailureMessageNeverReturnsSecretArgv(t *testing.T) {
 	secretErr := errors.New(`docker run -e AD_FLAG=PLAYIT{secret} -e AD_CHECKER_TOKEN=tok failed: signal: killed`)
 	msg := commandFailureMessage(secretErr, -1)

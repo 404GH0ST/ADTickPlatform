@@ -45,6 +45,17 @@ func (s *checkerRunnerServer) handleRotateChecker(w http.ResponseWriter, r *http
 	if request.TimeoutSeconds > 0 {
 		perPhase = time.Duration(request.TimeoutSeconds) * time.Second
 	}
+	// Queue before setting the rotation deadline so admission does not use up
+	// the time allowed for the checker and its acknowledgement.
+	if err := controller.SetReadDeadline(time.Time{}); err != nil {
+		http.Error(w, "checker rotation unavailable", http.StatusNotImplemented)
+		return
+	}
+	release, err := executor.acquireRunSlot(r.Context())
+	if err != nil {
+		return
+	}
+	defer release()
 	if err := controller.SetReadDeadline(time.Now().Add(2 * perPhase)); err != nil {
 		http.Error(w, "checker rotation unavailable", http.StatusNotImplemented)
 		return
